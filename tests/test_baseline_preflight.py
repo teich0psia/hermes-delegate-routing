@@ -51,7 +51,17 @@ def host_batch(monkeypatch):
         return result
 
     monkeypatch.setattr(config, "load_config", lambda: {"delegation": cfg})
-    monkeypatch.setattr(dt, "_load_config", lambda: cfg)
+    # Hermes 0.23 moved the config reader to its owner module (delegate_task and
+    # _build_child_agent both call delegate_tool_config._load_config()); older
+    # hosts read it as a tools.delegate_tool global.
+    try:
+        from tools import delegate_tool_config
+    except ImportError:
+        delegate_tool_config = None
+    if delegate_tool_config is not None and hasattr(delegate_tool_config, "_load_config"):
+        monkeypatch.setattr(delegate_tool_config, "_load_config", lambda: cfg)
+    if hasattr(dt, "_load_config"):
+        monkeypatch.setattr(dt, "_load_config", lambda: cfg)
     monkeypatch.setattr(model_switch, "switch_model", switch_model)
     monkeypatch.setattr(runtime_provider, "resolve_runtime_provider", resolve_runtime_provider)
     monkeypatch.setattr(dt, "is_spawn_paused", lambda: False)
@@ -62,6 +72,8 @@ def host_batch(monkeypatch):
     monkeypatch.setattr(dt, "_build_child_system_prompt", lambda *args, **kw: "test child")
     monkeypatch.setattr(dt, "_resolve_child_credential_pool", lambda *args, **kw: None)
     monkeypatch.setattr(dt, "_apply_child_compression_cap", lambda *args: None)
+    if hasattr(dt, "_reserve_child_transcript"):  # Hermes 0.23: needs a real child session DB
+        monkeypatch.setattr(dt, "_reserve_child_transcript", lambda *args: None)
     monkeypatch.setattr(delegation_live_log, "create_live_transcripts", lambda *a, **kw: (None, [], []))
     monkeypatch.setattr(run_agent, "AIAgent", child)
     # Stop at dispatch: real credential preflight, task validation, build loop,

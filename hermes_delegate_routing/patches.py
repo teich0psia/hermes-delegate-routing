@@ -81,6 +81,18 @@ _EXPECTED_BUILD_CHILD_PARAMS = {
     "override_acp_args", "role",
 }
 
+# Per-task fields this plugin owns. They are consumed by the capture seam and
+# stripped from the tasks handed to the host: Hermes 0.23+ routes every task
+# through a delegation backend (agent/delegation_provider.py) that refuses a task
+# carrying parameters the backend did not declare (``reasoning_effort``/``fast``),
+# and silently ignores the reserved ``model``/``provider`` names. Older hosts
+# never read these keys, so stripping is behavior-neutral there.
+_PLUGIN_TASK_FIELDS = ("model", "provider", "reasoning_effort", "fast")
+
+# Module that owns the per-task route resolver on Hermes 0.23+. Older hosts
+# (0.22 and earlier) bound ``_resolve_delegation_credentials`` in tools.delegate_tool.
+_ROUTES_MODULE = "tools.delegate_tool_routes"
+
 # Modules that may hold the async completion formatter, newest host first.
 # Hermes moved _format_async_delegation from tools.process_registry to
 # tools.process_registry_notifications; _patch_async_formatter() tries each.
@@ -333,7 +345,7 @@ def make_delegate_task_wrapper(orig_delegate_task, resolver, on_error="fail", to
         baseline_token = BASELINE_INDEPENDENT.set(independent)
         try:
             return orig_delegate_task(
-                goal=goal, context=context, tasks=tasks,
+                goal=goal, context=context, tasks=_strip_plugin_fields(tasks),
                 max_iterations=max_iterations, role=role,
                 background=background, parent_agent=parent_agent, **extra,
             )
@@ -343,6 +355,48 @@ def make_delegate_task_wrapper(orig_delegate_task, resolver, on_error="fail", to
 
     _wrapped.__dict__["_hdr_delegate_routing_capture"] = True
     return _wrapped
+
+
+def _strip_plugin_fields(tasks):
+    """Copy of ``tasks`` without plugin-owned per-task fields (same object when none).
+
+    Never mutates the caller's list or dicts. Order and length are preserved, so
+    the host's task indexes still match the ROUTING keys captured above.
+    """
+    if not isinstance(tasks, list) or not any(
+        isinstance(t, dict) and any(k in t for k in _PLUGIN_TASK_FIELDS) for t in tasks
+    ):
+        return tasks
+    return [
+        {k: v for k, v in t.items() if k not in _PLUGIN_TASK_FIELDS}
+        if isinstance(t, dict) else t
+        for t in tasks
+    ]
+
+
+def _credentials_home(dt):
+    """The module whose global ``_resolve_delegation_credentials`` the spawn path calls.
+
+    Hermes 0.22 and earlier: ``tools.delegate_tool`` itself. Hermes 0.23+: the
+    per-task route module (``tools.delegate_tool_routes``, which binds the resolver
+    from ``tools.delegate_tool_config`` at import), used only when ``dt`` shows the
+    route-based spawn path (``_routes_for``). Returns None when neither layout is
+    present, so apply_patches() refuses to patch.
+    """
+    if callable(getattr(dt, "_resolve_delegation_credentials", None)):
+        return dt
+    if not callable(getattr(dt, "_routes_for", None)):
+        return None
+    import importlib
+
+    try:
+        routes = importlib.import_module(_ROUTES_MODULE)
+    except Exception as exc:
+        logger.warning("delegate-routing: %s not importable: %s", _ROUTES_MODULE, exc)
+        return None
+    if callable(getattr(routes, "_resolve_delegation_credentials", None)):
+        return routes
+    return None
 
 
 def make_credentials_wrapper(orig_resolve):
@@ -655,6 +709,7 @@ def _preimport_host() -> None:
 
     for _mod in (
         "tools.registry",
+        _ROUTES_MODULE,
         "tools.process_registry",
         "tools.process_registry_notifications",
         "hermes_cli.config",
@@ -807,7 +862,7 @@ def _patch_async_formatter() -> bool:
 _RESTORE_STATE: dict = {}
 
 
-def _snapshot_for_restore(dt, registry_entry) -> None:
+def _snapshot_for_restore(dt, registry_entry, credentials_home=None) -> None:
     """Record pre-patch originals so restore_patches() can unwind exactly once."""
     if _RESTORE_STATE.get("taken"):
         return
@@ -816,7 +871,8 @@ def _snapshot_for_restore(dt, registry_entry) -> None:
             "taken": True,
             "delegate_task": dt.delegate_task,
             "build_child": dt._build_child_agent,
-            "credentials": dt._resolve_delegation_credentials,
+            "credentials_home": credentials_home,
+            "credentials": getattr(credentials_home, "_resolve_delegation_credentials", None),
             "schema_builder": getattr(registry_entry, "dynamic_schema_overrides", None)
             if registry_entry is not None
             else None,
@@ -856,8 +912,12 @@ def restore_patches() -> None:
             dt.delegate_task = _RESTORE_STATE["delegate_task"]
         if getattr(dt._build_child_agent, "_hdr_delegate_routing_apply", False):
             dt._build_child_agent = _RESTORE_STATE["build_child"]
-        if getattr(dt._resolve_delegation_credentials, "_hdr_delegate_routing_credentials", False):
-            dt._resolve_delegation_credentials = _RESTORE_STATE["credentials"]
+        _home = _RESTORE_STATE.get("credentials_home")
+        if _home is not None and getattr(
+            getattr(_home, "_resolve_delegation_credentials", None),
+            "_hdr_delegate_routing_credentials", False,
+        ):
+            _home._resolve_delegation_credentials = _RESTORE_STATE["credentials"]
         _entry = _RESTORE_STATE.get("entry")
         if _entry is not None:
             _current_builder = getattr(_entry, "dynamic_schema_overrides", None)
@@ -913,10 +973,16 @@ def apply_patches() -> bool:
         if getattr(dt, "_HDR_PATCHED", False):
             return True
 
+        credentials_home = _credentials_home(dt)
         try:
+            if credentials_home is None:
+                raise AttributeError(
+                    "no _resolve_delegation_credentials in tools.delegate_tool or "
+                    f"{_ROUTES_MODULE}"
+                )
             dt_params = _params(dt.delegate_task)
             bc_params = _params(dt._build_child_agent)
-            credentials_params = _params(dt._resolve_delegation_credentials)
+            credentials_params = _params(credentials_home._resolve_delegation_credentials)
         except Exception as exc:
             logger.warning(
                 "delegate-routing: cannot introspect host functions; not patching: %s", exc,
@@ -948,7 +1014,7 @@ def apply_patches() -> bool:
             _live_entry = _live_registry.get_entry("delegate_task")
         except Exception:
             _live_entry = None
-        _snapshot_for_restore(dt, _live_entry)
+        _snapshot_for_restore(dt, _live_entry, credentials_home)
 
         # Seam B (capture) and Seam C (apply) via module-attribute rebind. Both
         # call sites resolve these as module globals at call time, so this reaches
@@ -959,8 +1025,8 @@ def apply_patches() -> bool:
                 on_error=on_error, tool_error=tool_error,
             )
             dt._build_child_agent = make_build_child_wrapper(dt._build_child_agent)
-            dt._resolve_delegation_credentials = make_credentials_wrapper(
-                dt._resolve_delegation_credentials
+            credentials_home._resolve_delegation_credentials = make_credentials_wrapper(
+                credentials_home._resolve_delegation_credentials
             )
         except Exception as exc:
             logger.warning(

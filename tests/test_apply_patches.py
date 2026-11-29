@@ -268,3 +268,74 @@ def test_async_formatter_patches_both_locations(fake_host, monkeypatch):
     assert apply_patches() is True  # second pass: marked, not re-wrapped
     assert process_mod._format_async_delegation is not orig_old
     assert new_mod._format_async_delegation is not orig_new
+
+
+def _routes_layout_host(fake_host, monkeypatch):
+    """Hermes 0.23 layout: the credential resolver lives in tools.delegate_tool_routes."""
+    dt, entry, process_mod = fake_host()
+    del dt._resolve_delegation_credentials
+    dt._routes_for = lambda *a, **k: ([], None)
+    routes = types.ModuleType("tools.delegate_tool_routes")
+    routes._resolve_delegation_credentials = lambda cfg, parent_agent: {"model": "baseline"}
+    monkeypatch.setitem(sys.modules, "tools.delegate_tool_routes", routes)
+    return dt, routes
+
+
+def test_routes_layout_patches_route_module_resolver(fake_host, monkeypatch):
+    from hermes_delegate_routing import patches
+    from hermes_delegate_routing.patches import apply_patches, restore_patches
+
+    # Earlier fake-host tests leave a snapshot behind; start from a clean one.
+    monkeypatch.setattr(patches, "_RESTORE_STATE", {})
+    dt, routes = _routes_layout_host(fake_host, monkeypatch)
+    orig_resolve = routes._resolve_delegation_credentials
+
+    assert apply_patches() is True
+    assert routes._resolve_delegation_credentials is not orig_resolve
+    assert routes._resolve_delegation_credentials._hdr_delegate_routing_credentials
+    assert not hasattr(dt, "_resolve_delegation_credentials")  # never planted on dt
+
+    restore_patches()
+    assert routes._resolve_delegation_credentials is orig_resolve
+
+
+def test_no_resolver_in_either_layout_refuses(fake_host):
+    from hermes_delegate_routing.patches import apply_patches
+
+    dt, _, _ = fake_host()
+    del dt._resolve_delegation_credentials  # and no _routes_for: unknown host
+    orig_delegate = dt.delegate_task
+
+    assert apply_patches() is False
+    assert dt.delegate_task is orig_delegate
+
+
+def test_plugin_fields_are_stripped_before_the_host_sees_tasks(fake_host, monkeypatch):
+    """Hermes 0.23 backends refuse undeclared task params (reasoning_effort/fast)."""
+    from hermes_delegate_routing.patches import apply_patches
+
+    dt, _ = _routes_layout_host(fake_host, monkeypatch)
+    seen = {}
+
+    def host_delegate(goal=None, context=None, tasks=None, max_iterations=None,
+                      role=None, background=None, parent_agent=None):
+        seen["tasks"] = tasks
+        return "ok"
+
+    dt.delegate_task = host_delegate
+    assert apply_patches() is True
+    tasks = [
+        {"goal": "a", "reasoning_effort": "low", "fast": False, "context": "c"},
+        {"goal": "b"},
+    ]
+    assert dt.delegate_task(tasks=tasks, parent_agent=None) == "ok"
+    assert seen["tasks"] == [{"goal": "a", "context": "c"}, {"goal": "b"}]
+    assert tasks[0]["reasoning_effort"] == "low"  # caller's dicts untouched
+
+
+def test_strip_plugin_fields_returns_same_object_when_clean():
+    from hermes_delegate_routing.patches import _strip_plugin_fields
+
+    tasks = [{"goal": "a"}, "not-a-dict"]
+    assert _strip_plugin_fields(tasks) is tasks
+    assert _strip_plugin_fields(None) is None

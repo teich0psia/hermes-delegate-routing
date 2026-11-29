@@ -158,6 +158,7 @@ Verified against upstream [`NousResearch/hermes-agent`](https://github.com/NousR
 
 | hermes-agent | Status |
 |---|---|
+| `0.23.5` (stable, `a428f534`, tested 2026-11-29) | ✅ verified (v0.3.4) — credential resolver seam follows the move to `tools.delegate_tool_routes`; plugin-owned task fields are stripped before the host's delegation-backend validation. Unit + host-backed suites (integration smoke, Tier-1 e2e, baseline preflight) pass against the installed host. Native `delegation.backend` providers cannot declare `model`/`provider` (reserved names), so they do not replace this plugin. |
 | `99721dca` (canary build, tested 2026-09-30) | ✅ verified — `/model` flag parsing through the structured `parse_model_flags_detailed` (upstream `71fe5fcc` removed the legacy `parse_model_flags` tuple wrapper). Resolver, routing seams, Tier-1 SDK-boundary model/provider/reasoning, mixed Fast ON/OFF/omitted, and baseline preflight all pass against the installed host. Scope: no real inference — the OpenAI client and `switch_model` are replaced by recording fakes, so this covers the request boundary, not live providers. |
 | `0.21.0` (checkout `63279301`, tested 2026-09-07) | ✅ verified — current schema/signatures, request-boundary routing, main-profile natural-language delegation, and async actual-model display E2E |
 | `0.21.0` (checkout `693641aa`, tested 2026-09-07) | ✅ verified — routing seams unchanged; async display follows the formatter move to `process_registry_notifications` (live `Model: per-task` mapping confirmed) |

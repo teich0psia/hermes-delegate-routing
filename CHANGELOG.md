@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.3.4 — 2026-11-29
+
+### Fixed
+
+- Hermes 0.23 (verified on v0.23.5, `a428f5344f77`) moved
+  `_resolve_delegation_credentials` out of `tools.delegate_tool` into
+  `tools.delegate_tool_config`, bound per task by the new route module
+  `tools.delegate_tool_routes`. The plugin went INACTIVE ("cannot introspect host
+  functions"). The baseline-preflight seam now patches the resolver where the
+  spawn path calls it: `tools.delegate_tool` on older hosts, else
+  `tools.delegate_tool_routes` when `tools.delegate_tool` exposes the route-based
+  spawn path (`_routes_for`). Neither layout → refuse to patch, as before.
+- Hermes 0.23 routes every task through a delegation backend
+  (`agent/delegation_provider.py`) that refuses a task carrying parameters the
+  backend did not declare. The capture seam now strips the plugin-owned task
+  fields (`model`, `provider`, `reasoning_effort`, `fast`) from a copy of
+  `tasks` before calling the host, so `reasoning_effort`/`fast` tasks are not
+  refused and the reserved `model`/`provider` names are never silently ignored.
+  Task order is unchanged, so routing still correlates by index.
+- Host-backed baseline-preflight test follows the config reader's move to
+  `tools.delegate_tool_config._load_config` and stubs the child transcript
+  reservation added in 0.23.
+
+### Notes
+
+- Hermes 0.23 also added a sanctioned per-task routing seam
+  (`PluginContext.register_delegation_provider`, `delegation.backend`). It does
+  not replace this plugin as-is: `model`/`provider` are reserved task-parameter
+  names that backends cannot declare, so the documented `tasks[i].model/provider`
+  call shape cannot be served through it, and its refusal policy is per task
+  (no `on_error: fallback`). See the 2026-11-29 compatibility note in README.
+
 ## 0.3.3 — 2026-09-30
 
 ### Added

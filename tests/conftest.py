@@ -134,7 +134,10 @@ def _restore_host_delegate_state():
 
     saved_delegate = dt.delegate_task
     saved_build_child = dt._build_child_agent
-    saved_credentials = dt._resolve_delegation_credentials
+    from hermes_delegate_routing.patches import _credentials_home
+
+    credentials_home = _credentials_home(dt)
+    saved_credentials = getattr(credentials_home, "_resolve_delegation_credentials", None)
     from hermes_delegate_routing import patches
     saved_restore_state = dict(patches._RESTORE_STATE)
     patches._RESTORE_STATE.clear()
@@ -175,7 +178,8 @@ def _restore_host_delegate_state():
     finally:
         dt.delegate_task = saved_delegate
         dt._build_child_agent = saved_build_child
-        dt._resolve_delegation_credentials = saved_credentials
+        if credentials_home is not None:
+            credentials_home._resolve_delegation_credentials = saved_credentials
         patches._RESTORE_STATE.clear()
         patches._RESTORE_STATE.update(saved_restore_state)
         if had_flag:
